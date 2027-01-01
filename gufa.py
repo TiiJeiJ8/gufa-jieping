@@ -27,6 +27,7 @@ from pathlib import Path
 import numpy as np
 from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageGrab, ImageOps
 
+VERSION = "2.0"
 F32 = np.float32
 RATE = 44100
 MATRIX = struct.pack(">9i", 65536, 0, 0, 0, 65536, 0, 0, 0, 1 << 30)
@@ -194,7 +195,7 @@ class Device:
     """The screen is the plane z = 0, x to the right, y down, z towards the viewer."""
 
     def __init__(self, kind, aspect, rng, bare=False):
-        self.kind, self.lap, self.bare = kind, kind == "笔记本", bare
+        self.lap, self.bare = kind == "笔记本", bare
         self.w = 30.4 if self.lap else 53.
         self.h = self.w / aspect
         if bare:                                        # nothing of the rest will show
@@ -557,7 +558,7 @@ class Mirror:
         p = eye + t[..., None] * d
         x, y, z = p[..., 0], p[..., 1], p[..., 2]
         wall = np.array([[.62, .59, .54], [.60, .61, .61], [.55, .59, .62], [.66, .62, .55]][r.integers(4)], F32)
-        self.lamp = lamp = V(r.uniform(-85, 85), top, r.uniform(.25, .85) * far)
+        lamp = V(r.uniform(-85, 85), top, r.uniform(.25, .85) * far)
         self.lamp_ = V(*(axes @ lamp))
         out = np.where((face == 1)[..., None], np.where((y > 0)[..., None], V(.24, .17, .12), V(.72, .71, .69)), wall)
         side = r.choice([-1, 1])
@@ -683,7 +684,7 @@ class Mirror:
         tilt = math.degrees(self.roll) * .35 + r.uniform(-6, 6)
         H = roll_(tilt) @ turn("y", r.uniform(-9, 9)) @ turn("x", r.uniform(-4, 6))
         at = V(q[0] * s + r.uniform(-.8, .8), (q[1] - (b / 2 if wide else 3.4)) * s + (4.6 if wide else 3.) + r.uniform(-.5, .6), z)      # the eyes are at its y = 0
-        self.H, self.at, m = H, at, build * .97 + .03
+        self.at, m = at, build * .97 + .03
         head = Part("skin", H, at)
         head.egg((0, -3.2, .8), (7.2 * m, 8.6, 9.2)).egg((0, 5., -2.4), (5.5 * m, 6.2, 6.2), 4.).rod((0, 9.6, -5.8), (0, 9.4, -5.2), 1.9, None, 3.)
         head.egg((3.9 * m, 3.3, -5.), (2.6, 2.4, 2.6), 2.5).egg((-3.9 * m, 3.3, -5.), (2.6, 2.4, 2.6), 2.5)
@@ -2251,7 +2252,8 @@ def sight(light, rng, kind, room, gain):
 
 HAN = ("/System/Library/AssetsV2/com_apple_MobileAsset_Font*/*/AssetData/PingFang.ttc", "/System/Library/Fonts/PingFang.ttc", "/System/Library/Fonts/Hiragino Sans GB.ttc", "/System/Library/Fonts/STHeiti Medium.ttc",
        os.path.join(os.environ.get("WINDIR", "C:/Windows"), "Fonts", "msyh.ttc"), os.path.join(os.environ.get("WINDIR", "C:/Windows"), "Fonts", "simhei.ttf"),
-       "/usr/share/fonts/**/NotoSansCJK-Regular.ttc", "/usr/share/fonts/**/NotoSansCJKsc-Regular.otf", "/usr/share/fonts/**/SourceHanSansSC-Regular.otf", "/usr/share/fonts/**/wqy-*.ttc", str(Path.home() / ".fonts/**/NotoSansCJK*"))
+       *(d + "/**/" + name for name in ("NotoSansCJK-Regular.ttc", "NotoSansCJKsc-Regular.otf", "SourceHanSans*-Regular.*", "NotoSansCJK*", "NotoSansSC*", "wqy-*.tt[cf]", "DroidSansFallback*")
+         for d in ("/usr/share/fonts", str(Path.home() / ".local/share/fonts"), str(Path.home() / ".fonts"))))
 
 
 @lru_cache(None)
@@ -2397,8 +2399,8 @@ def camera_app(photo, rng):
         icon(x, top + 1440 - 84, r, disc, (0, 0, 0), .45)
         word(x, top + 1440 - 84, s, size, yellow if s == "1x" else white)
     y = top + 1440 + 84
-    for i, s in enumerate(("夜景", "人像", "照片", "视频", "专业", "更多")):
-        word(540 + (i - 2) * 158, y, s, 40, yellow if i == 2 else (214, 214, 214))
+    for i, s in enumerate(("夜景", "人像", "照片", "视频", "专业", "更多") if han(n(40)) else ("Night", "Portrait", "Photo", "Video", "Pro", "More")):
+        word(540 + (i - 2) * 158, y, s, 40 if s > "z" else 34, yellow if i == 2 else (214, 214, 214))
     icon(540, y + 42, 6, disc, yellow)
     y += 236
     icon(540, y, 108, lambda d, k, P: (ring(d, P, .98, .065, k), d.ellipse(P(-.84, -.84, .84, .84), 255)))
@@ -2419,9 +2421,9 @@ def camera_app(photo, rng):
 
 # ---- the camera ----
 
-def jpeg(photo, quality=88):
+def jpeg(photo):
     f = io.BytesIO()
-    photo.save(f, "JPEG", quality=quality, comment=b"gufa-jieping: simulated photo of a screen")
+    photo.save(f, "JPEG", quality=88, comment=b"gufa-jieping: simulated photo of a screen")
     return f.getvalue()
 
 
@@ -2445,9 +2447,19 @@ def opaque(image):
     return image.convert("RGB")
 
 
+def opened(path):
+    """The picture in a file, read to its end."""
+    try:
+        im = Image.open(path)
+        im.load()
+        return im
+    except (SyntaxError, ValueError) as e:                                    # what Pillow says to some broken ones
+        raise OSError(e)
+
+
 def portrait(path):
     """The picture of who is mirrored in the screen: cropped to what is left of it if the background was taken out."""
-    with Image.open(path) as im:
+    with opened(path) as im:
         im = ImageOps.exif_transpose(im).convert("RGBA")
     solid = im.getchannel("A").point(lambda v: 255 * (v > 127))
     if solid.histogram()[0] < .02 * im.width * im.height:
@@ -2770,7 +2782,7 @@ class Scene:
         u, v = np.clip((X / self.dev.w + .5) * pw + self.m, 0, self.screen.shape[1] - 1), np.clip((Y / self.dev.h + .5) * ph + self.m, 0, self.screen.shape[0] - 1)
         seen, lit, fix = self.screen[v.astype(np.int32), u.astype(np.int32)][on].mean(0), filled(light * self.gain)[::4, ::4][on], np.ones(3, F32)
         for _ in range(4):
-            cast = srgb(lit * fix).mean(0) ** 2.2 / (seen + .02)
+            cast = np.maximum(srgb(lit * fix).mean(0) ** 2.2 / (seen + .02), 1e-6)
             fix = fix * np.clip(cast[1] / cast, .8, 1.25)
         return np.asarray(fix, F32)
 
@@ -3126,8 +3138,8 @@ LITTER, RUNNING, SHOOTING = [], [], []                                        # 
 
 
 def live(photo, frames, fps, still, sound, path):
-    """photo: JPEG bytes without EXIF, frames: pictures of one size, still: seconds into them, sound: mono at 44100 or None, path: of the JPEG, the clip goes beside it. Returns both paths."""
-    name, first, n = str(uuid.uuid4()).upper().encode(), Path(path), 1
+    """photo: JPEG bytes without EXIF, frames: pictures of one size, still: seconds into them, sound: mono at 44100 or None, path: of the JPEG, saved already; the clip goes beside it. Returns the path of the clip."""
+    name, path = str(uuid.uuid4()).upper().encode(), Path(path)
     with tempfile.TemporaryDirectory() as tmp:
         LITTER.append(tmp)
         raw, clip = os.path.join(tmp, "raw.mov"), os.path.join(tmp, "clip.mov")
@@ -3135,28 +3147,21 @@ def live(photo, frames, fps, still, sound, path):
             count = draft(frames, fps, sound, f)
         encode(raw, clip)
         tag_clip(clip, name, min(max(still, 0), (count - 1) / fps))
-        pair, ours = [first, first.with_suffix(".mov")], []
+        mov, ours = path.with_suffix(".mov"), []
         try:
-            while len(ours) < 2:                                              # one name that is free for both
-                try:
-                    pair[len(ours)].open("xb").close()
-                    ours.append(pair[len(ours)])
-                except FileExistsError:
-                    while ours:
-                        ours.pop().unlink()
-                    n += 1
-                    pair = [first.with_name("%s %d%s" % (first.stem, n, p.suffix)) for p in pair]
-            for p, data in zip(pair, (tag_still(photo, name), Path(clip).read_bytes())):
+            mov.open("xb").close()                                            # never over somebody else's
+            ours.append(mov)
+            for p, data in ((mov, Path(clip).read_bytes()), (path, tag_still(photo, name))):
                 ours.append(p.with_name(".%s.%d" % (p.name, os.getpid())))
                 ours[-1].write_bytes(data)
-            for part, p in zip(ours[2:], pair):
-                part.replace(p)
+            ours[1].replace(mov)
+            ours[2].replace(path)
         except BaseException:
             for f in ours:
                 if f.exists():
                     f.unlink()
             raise
-    return tuple(pair)
+    return mov
 
 
 # ---- what the phone hears ----
@@ -3351,12 +3356,14 @@ set the clipboard to {JPEG picture:(read (POSIX file j) as JPEG picture), TIFF p
 end run"""
 
 
-def save(photo, path):
-    """Write it whole or not at all, and never over something that is there already."""
+def save(photo, path, moving=False):
+    """Write it whole or not at all, and never over something that is there already. moving: a clip of the same name will follow. Returns the path."""
     data, first, n = jpeg(photo), Path(path), 1
     path = first
     while True:
         try:
+            if moving and path.with_suffix(".mov").exists():
+                raise FileExistsError
             path.open("xb").close()                                           # the name is ours from here on
             break
         except FileExistsError:
@@ -3395,19 +3402,18 @@ def say(words):
         pass
 
 
-def store(photo, sc, path, moving):
-    """Save the photo, with its clip if there is to be one. Returns the path of the photo."""
-    if moving and not encoders():
-        say("拍实况要用 ffmpeg，先装一个。这张只存照片")
-    elif moving:
-        say("实况还要冲洗一会儿")
-        try:
-            return live(jpeg(photo), film(sc), FPS, STILL, sound(sc.rng, LONG, STILL), path)[0]
-        except KeyboardInterrupt:
-            say("不等实况了，只存照片")
-        except Exception as e:                                                # whatever it is, the photo is there
-            say("实况没成（%s），只存照片" % e)
-    return save(photo, path)
+def rinse(photo, sc, path):
+    """Put the clip beside a photo that is saved already. Returns the path of the clip, if it came out."""
+    if not encoders():
+        return say("拍实况要用 ffmpeg，先装一个。这张只存照片")
+    say("实况还要冲洗一会儿")
+    try:
+        return live(jpeg(photo), film(sc), FPS, STILL, sound(sc.rng, LONG, STILL), path)
+    except KeyboardInterrupt:
+        signal.signal(signal.SIGINT, signal.SIG_IGN)                          # what is left to do is leaving
+        say("不等实况了，只留照片")
+    except Exception as e:                                                    # whatever it is, the photo is there
+        say("实况没成（%s），只留照片" % e)
 
 
 def take(area, options, im=None, later=None):
@@ -3434,11 +3440,15 @@ def take(area, options, im=None, later=None):
             done = "已复制"
         except (OSError, RuntimeError, subprocess.SubprocessError) as e:
             done = "没复制成（%s）" % (e if isinstance(e, RuntimeError) else type(e).__name__)
-    if not options.live:
-        print("%s  %s  %s" % (sc.style, done, store(photo, sc, path, False)), flush=True)
-        return True
-    print("%s  %s" % (sc.style, done), flush=True)
-    (later or (lambda f: f()))(lambda: print(store(photo, sc, path, True), flush=True))
+    path = save(photo, path, options.live)
+    print("%s  %s  %s" % (sc.style, done, path), flush=True)
+
+    def more():
+        clip = rinse(photo, sc, path)
+        if clip:
+            print("实况好了  %s" % clip, flush=True)
+    if options.live:
+        (later or (lambda f: f()))(more)
     return True
 
 
@@ -3464,6 +3474,14 @@ class Darkroom:
         return any(not j.done() for j in self.jobs)
 
 
+def tidy():
+    for p in list(RUNNING):
+        p.kill()
+        p.wait()
+    for d in LITTER:
+        shutil.rmtree(d, ignore_errors=True)
+
+
 def on_leave(busy, darkroom):
     """Ctrl+C lets the photo in hand be finished; a second one does not wait."""
     def finish():
@@ -3476,16 +3494,10 @@ def on_leave(busy, darkroom):
         threading.Thread(target=finish, daemon=True).start()
         if waiting:
             try:
-                print("手上这张弄完就收工，再按一次马上走", flush=True)
+                print("手上的都弄完就收工，再按一次马上走", flush=True)
             except OSError:                                                   # nobody is reading
                 pass
 
-    def tidy():
-        for p in list(RUNNING):
-            p.kill()
-            p.wait()
-        for d in LITTER:
-            shutil.rmtree(d, ignore_errors=True)
     if WINDOWS:
         asked = []
 
@@ -3506,9 +3518,9 @@ def on_leave(busy, darkroom):
     signal.set_wakeup_fd(into, warn_on_full_buffer=False)
 
     def wait():
-        os.read(out, 1)
-        first()
-        os.read(out, 1)
+        if os.read(out, 1)[0] == signal.SIGINT:                               # or else the terminal was closed
+            first()
+            os.read(out, 1)
         tidy()
         os._exit(1)
     threading.Thread(target=wait, daemon=True).start()
@@ -3583,6 +3595,7 @@ def main():
             if hasattr(f, "reconfigure"):
                 f.reconfigure(encoding="utf-8")
     p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--version", action="version", version="古法截屏 " + VERSION)
     p.add_argument("picture", nargs="?", metavar="图片", help="已有的截图；不给就等快捷键")
     p.add_argument("-o", metavar="照片", help="存到哪里，总是 JPEG；默认放在原图旁边，现拍的放在“图片/古法截屏”")
     p.add_argument("-s", dest="style", type=way, default="稳拍", metavar="手法", help="、".join(STYLES) + "、随机；默认稳拍")
@@ -3595,17 +3608,22 @@ def main():
     part.add_argument("--area", action="store_true", help="马上拍一块；带图片时表示它只是一块")
     p.add_argument("--seed", type=lambda v: abs(int(v)), help="同一张截图、同一个数，拍出来一样")
     o = p.parse_args()
-    if o.me:
+    for s in () if WINDOWS else (signal.SIGHUP, signal.SIGTERM):
+        if signal.getsignal(s) != signal.SIG_IGN:                             # nohup
+            signal.signal(s, lambda *_: (tidy(), os._exit(1)))
+    if o.me is not None:
         try:
             o.me = portrait(o.me)
         except (OSError, Image.DecompressionBombError) as e:
             sys.exit("读不了倒影用的照片：%s" % e)
-    if o.picture:
+    if o.picture is not None:
         try:
             path = where(o.o, Path(o.picture).parent / (Path(o.picture).stem + "-古法.jpg"))
-            with Image.open(o.picture) as im:
+            with opened(o.picture) as im:
                 photo, sc = shoot(im, choose(o), o.device, o.thumb, o.seed, True if o.full else False if o.area else None, o.me)
-            path = store(photo, sc, path, o.live)
+            path = save(photo, path, o.live)
+            if o.live:
+                rinse(photo, sc, path)
         except (OSError, Image.DecompressionBombError) as e:
             sys.exit("读写不了：%s" % e)
         except KeyboardInterrupt:
