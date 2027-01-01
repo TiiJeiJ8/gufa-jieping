@@ -196,7 +196,7 @@ class Device:
     """The screen is the plane z = 0, x to the right, y down, z towards the viewer."""
 
     def __init__(self, kind, aspect, rng, bare=False):
-        self.kind, self.lap = kind, kind == "笔记本"
+        self.kind, self.lap, self.bare = kind, kind == "笔记本", bare
         self.w = 30.4 if self.lap else 53.
         self.h = self.w / aspect
         if bare:                                        # nothing of the rest will show
@@ -514,7 +514,7 @@ class Mirror:
     The lens sees itself straight in front of it, at the origin of everything here. Anything z cm behind the lens is as far
     behind the glass as in front of it, so it shows up smaller by D / (2D + z)."""
 
-    def __init__(self, dev, C, room, glow, rng, wide, roll):
+    def __init__(self, dev, C, room, glow, rng, wide, roll, me=None):
         self.C, self.D, self.rng, self.roll, self.dev = C, float(C[2]), rng, roll, dev
         k, self.cell = 12 if dev.lap else 10, 2.
         self.x0, self.y0 = -dev.w / 2 - 3, -dev.h / 2 - 3
@@ -524,8 +524,11 @@ class Mirror:
         self.d = unit(np.stack([(x + .5) / k + self.x0 - C[0], (y + .5) / k + self.y0 - C[1], np.full_like(x, self.D)], 2).astype(F32))
         self.light, self.glow = room, glow
         back = self.room()
-        self.person(wide)
-        front, cover, z = self.render()
+        if me is None:
+            self.person(wide)
+            front, cover, z = self.render()
+        else:
+            front, cover, z, back = self.photo(me, back)
         s = (.06, .09) if dev.lap else (.14, .18)                           # a laptop is glossy, a monitor is matt; what is further off is less sharp
         both = blur(np.concatenate([front * cover[..., None], cover[..., None]], 2), s[0] * k)
         back = .94 * blur(back, s[1] * k) + .06 * blur(back, 1.1 * k)
@@ -762,6 +765,37 @@ class Mirror:
             body.egg((X, Y - 1.5, Z - 5), (6.4, 6.2, 9), .8, True)
         parts.append(body.done())
         self.tones = dict(skin=skin, hair=hair, cloth=cloth, hat=np.array([[.03, .03, .035], [.20, .05, .045], [.04, .06, .12]][r.integers(3)], F32), phone=self.shell)
+
+    def photo(self, me, back):
+        """Somebody's own picture in place of the viewer: cut out it stands in the room, otherwise it is the room."""
+        (w, h), k, dev, D = self.size, self.size[0] / (self.dev.w + 6), self.dev, self.D
+        cut = me.getextrema()[3][0] < 255
+        aspect, tilt = me.width / me.height, .35 * self.roll
+        x0, y0 = float(self.C[0]), float(self.C[1])
+        if dev.bare:                                                        # as large as somebody at that distance
+            tall = (52 if cut else 62) * D / (2 * D + 34)
+            tall = max(tall, (dev.h / 2 + .6 - y0) / .7)
+            y0 += .2 * tall
+        else:
+            tall = max(.8 * dev.h, .45 * dev.w / aspect) if cut else dev.h + 1
+            tall += abs(math.sin(tilt)) * min(tall * aspect, dev.w)          # no corner of it may come up from below
+            spare = .2 * dev.w if cut else max(0, tall * aspect - dev.w) / 2
+            x0 = float(np.clip(x0, -spare, spare))
+            y0 = tall / 2 + .5 - .3 * dev.h if cut else 0
+        size = max(2, round(tall * aspect * k)), max(2, round(tall * k))
+        im = np.asarray(me.resize(size, Image.LANCZOS))
+        tex, a = linear(im[..., :3]), im[..., 3:].astype(F32) / 255
+        tex = tex * self.light * 1.5 * float(np.clip(.2 / max(1e-4, (tex.mean(2) * a[..., 0]).sum() / max(1, a.sum())), .5, 2.5))
+        y, x = np.mgrid[0:h, 0:w].astype(F32)
+        x, y = (x + .5) / k + self.x0 - x0, (y + .5) / k + self.y0 - y0
+        c, s = math.cos(tilt), math.sin(tilt)
+        u, v = (x * c + y * s) * k + size[0] / 2 - .5, (y * c - x * s) * k + size[1] / 2 - .5
+        cover = look(a, u, v)[..., 0] * np.clip(np.minimum(u, size[0] - 1 - u) + 1, 0, 1) * np.clip(np.minimum(v, size[1] - 1 - v) + 1, 0, 1)
+        if not cut:                                                         # past its sides the wall goes on
+            n = max(1, size[1] * 3 // 5)
+            back = np.broadcast_to(np.median(np.concatenate([tex[:n, 0], tex[:n, -1]]), 0), back.shape).astype(F32)
+            cover = cover * smooth(np.minimum(u, size[0] - 1 - u), 0, .12 * size[0])
+        return look(tex, u, v), cover.astype(F32), np.where(cover > .5, 34, 230 if cut else 60).astype(F32), back
 
     def render(self):
         w, h = self.size
@@ -2424,6 +2458,21 @@ def opaque(image):
     return image.convert("RGB")
 
 
+def portrait(path):
+    """The picture of who is mirrored in the screen: cropped to what is left of it if the background was taken out."""
+    with Image.open(path) as im:
+        im = ImageOps.exif_transpose(im).convert("RGBA")
+    solid = im.getchannel("A").point(lambda v: 255 * (v > 127))
+    if solid.histogram()[0] < .02 * im.width * im.height:
+        im.putalpha(255)
+    elif solid.getbbox():
+        im = im.crop(solid.getbbox())
+    else:
+        raise OSError("%s 是全透明的" % path)
+    im.thumbnail((1600, 1600), Image.LANCZOS)
+    return im
+
+
 def is_whole(image):
     """Does this look like a picture of an entire screen?"""
     return image.width >= 1200 and min(abs(image.width / image.height / a - 1) for a in SCREENS) < .004
@@ -2473,7 +2522,7 @@ class View:
 class Scene:
     """A computer with a screenshot on it, a room, and somebody with a phone."""
 
-    def __init__(self, image, style="稳拍", device=None, seed=None, whole=None):
+    def __init__(self, image, style="稳拍", device=None, seed=None, whole=None, me=None):
         self.style, self.s, self.rng = style, STYLES[style], np.random.default_rng(seed)
         s, rng, image = self.s, self.rng, opaque(image)
         if s.get("computer"):                                                 # there is nothing to see without one
@@ -2534,7 +2583,7 @@ class Scene:
         self.gain = gain * s.get("gain", 1)
         if s.get("veil"):                                                     # burnt out, but not so far that nothing is left
             self.gain = min(self.gain, 14, max(1.5, .42 / max(.001, float(np.median(self.screen.mean(2))))))
-        self.mirror = Mirror(dev, self.C - max(0, 16 - D) * (aim - self.C) / D, self.room, mean, rng, fw >= fh, a)
+        self.mirror = Mirror(dev, self.C - max(0, 16 - D) * (aim - self.C) / D, self.room, mean, rng, fw >= fh, a, me)
         self.lamp = None
         if bare and rng.random() < .6 and not s.get("flash"):                          # a lamp, smeared by the surface of the screen
             self.lamp = (rng.uniform(-.1, .36) * dev.w, rng.uniform(-.36, -.12) * dev.h, rng.uniform(.09, .12) * dev.w, rng.uniform(.2, .5), rng.uniform(.35, .6) / gain ** 1.5)
@@ -2850,9 +2899,9 @@ def held(light, view, sc, put=None, away=0.):
     return put(light, sc.room.mean() + .3 * sc.mean.mean()) if put else light
 
 
-def shoot(image, style="稳拍", device=None, tip=False, seed=None, whole=None):
-    """image: a PIL picture of the screen, or of part of it. Returns the photo and the scene it was taken of, for film()."""
-    sc = Flat(image, style, seed) if STYLES[style].get("flat") else Scene(image, style, device, seed, whole)
+def shoot(image, style="稳拍", device=None, tip=False, seed=None, whole=None, me=None):
+    """image: a PIL picture of the screen, or of part of it. me: what portrait() made of who is to be mirrored in it. Returns the photo and the scene it was taken of, for film()."""
+    sc = Flat(image, style, seed) if STYLES[style].get("flat") else Scene(image, style, device, seed, whole, me)
     sc.late, sc.tip, sc.edge = int(sc.rng.integers(1 << 30)), thumb(sc.rng) if tip else None, None
     if sc.s.get("flat"):
         light = sc.tip(sc.light, .4) if tip else sc.light
@@ -3391,7 +3440,7 @@ def take(area, options, im=None, later=None):
     path = where(options.o, folder / time.strftime("%Y-%m-%d %H.%M.%S.jpg"))
     SHOOTING.append(1)
     try:
-        photo, sc = shoot(im, choose(options), options.device, options.thumb, options.seed, not area)
+        photo, sc = shoot(im, choose(options), options.device, options.thumb, options.seed, not area, options.me)
     finally:
         SHOOTING.pop()
     with tempfile.TemporaryDirectory() as d:                                  # on the clipboard first, a clip takes its time
@@ -3557,17 +3606,23 @@ def main():
     p.add_argument("-s", dest="style", type=way, default="稳拍", metavar="手法", help="、".join(STYLES) + "、随机；默认稳拍")
     p.add_argument("--live", action="store_true", help="再拍一段实况，和照片同名的 .mov")
     p.add_argument("-d", dest="device", choices=["笔记本", "显示器"], help="默认随机")
+    p.add_argument("--me", metavar="照片", help="深色屏幕里映出的人换成这张；抠掉背景的 PNG 会站进房间里")
     p.add_argument("--thumb", action="store_true", help="手指入镜")
     part = p.add_mutually_exclusive_group()
     part.add_argument("--full", action="store_true", help="马上拍整屏；带图片时表示它是整屏")
     part.add_argument("--area", action="store_true", help="马上拍一块；带图片时表示它只是一块")
     p.add_argument("--seed", type=lambda v: abs(int(v)), help="同一张截图、同一个数，拍出来一样")
     o = p.parse_args()
+    if o.me:
+        try:
+            o.me = portrait(o.me)
+        except (OSError, Image.DecompressionBombError) as e:
+            sys.exit("读不了倒影用的照片：%s" % e)
     if o.picture:
         try:
             path = where(o.o, Path(o.picture).parent / (Path(o.picture).stem + "-古法.jpg"))
             with Image.open(o.picture) as im:
-                photo, sc = shoot(im, choose(o), o.device, o.thumb, o.seed, True if o.full else False if o.area else None)
+                photo, sc = shoot(im, choose(o), o.device, o.thumb, o.seed, True if o.full else False if o.area else None, o.me)
             path = store(photo, sc, path, o.live)
         except (OSError, Image.DecompressionBombError) as e:
             sys.exit("读写不了：%s" % e)
