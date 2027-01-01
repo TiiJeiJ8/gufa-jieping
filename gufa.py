@@ -30,12 +30,11 @@ from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageGrab, ImageOps
 F32 = np.float32
 RATE = 44100
 MATRIX = struct.pack(">9i", 65536, 0, 0, 0, 65536, 0, 0, 0, 1 << 30)
-# degrees, how much of the frame the screen fills, hand shake in pixels, times forwarded
+# degrees, how much of the frame the screen fills, hand shake in pixels
 STYLES = {
     "稳拍": dict(roll=1.1, yaw=6.5, pitch=3, fill=.97, shake=.5),
     "手抖": dict(roll=4, yaw=6, pitch=5, fill=.97, shake=42),
     "凑近": dict(roll=2.5, yaw=7, pitch=5, fill=2.6, shake=.8),
-    "歪头": dict(roll=12, yaw=11, pitch=6, fill=.97, shake=.8),
     "横着拍": dict(roll=1.5, yaw=6, pitch=4, fill=.97, shake=.6, quarter=90),
     "闪光灯": dict(roll=1.5, yaw=4, pitch=3, fill=1.12, shake=.5, flash=1, gain=.85),
     "过曝": dict(roll=2, yaw=6, pitch=3, fill=.97, shake=.6, gain=11, veil=.42),
@@ -49,7 +48,6 @@ STYLES = {
     "相机界面": dict(roll=1.5, yaw=6, pitch=3, fill=.97, shake=.6, app=1),
     "水碗": dict(flat=1),
     "手抄": dict(flat=1),
-    "转三手": dict(roll=1.1, yaw=6.5, pitch=3, fill=.97, shake=.5, copies=3),
 }
 
 
@@ -931,8 +929,7 @@ class Mirror:
         tone, n = self.tones[part.stuff], len(q)
         x, y, z = q[:, 0], q[:, 1], q[:, 2]
         if part.stuff == "hair":
-            a = np.sin(x * 9 + 3 * np.sin(y * .5) + z * 5) * np.sin(x * 5.3 - z * 7.7 + y * .8)
-            return tone * (1 + .45 * a)[:, None], np.full(n, .5, F32)
+            return np.repeat(tone[None], n, 0), np.full(n, .5, F32)
         if part.stuff == "phone":
             out, g = np.repeat(tone[None], n, 0), self.g
             back = z < .3
@@ -1726,8 +1723,6 @@ def sketch(image, rng):
         at = [np.array([.25, .5, .75]), np.array([.335, .665])][rng.integers(2)] if (size > other) else [np.array([.5, .75]), np.array([.335, .665]), np.array([.25, .5, .75])][rng.integers(3)]
         for q in at:
             folds.append((ax, (q - .5) * size + rng.normal(0, .12), rng.normal(0, .006), rng.uniform(.05, .15) * rng.choice([-1, 1], 8, p=[.3, .7]) * rng.uniform(.5, 1.1, 8), rng.uniform(2, 4.5), rng.uniform(0, 6.28)))
-    dents = [(rng.uniform(-.5, .5) * pw, rng.uniform(-.5, .5) * ph, rng.uniform(0, 3.14), rng.uniform(1.2, 4), rng.uniform(.02, .06) * rng.choice([-1, 1])) for _ in range(9)]
-    crumple = blur(rng.standard_normal((260, 260, 2), F32), 9) * 9 * .020 + blur(rng.standard_normal((260, 260, 2), F32), 2.5) * 2.5 * .010
     tooth = 1 + .012 * noise(rng, 1024, 1024, 2) + .010 * noise(rng, 1024, 1024, 24)
     sun, low = rng.uniform(0, 2 * np.pi), rng.uniform(.8, 1.35)           # from where the light comes, and how much from the side
     lx, ly = math.cos(sun), math.sin(sun)
@@ -1742,8 +1737,7 @@ def sketch(image, rng):
         yy, xx = np.mgrid[rows:min(rows + 100, H), 0:W].astype(F32) + F32(.5)
         d = [F32(ahead[i]) + (xx - W / 2) * F32(right[i] / F) + (yy - H / 2) * F32(down[i] / F) for i in range(3)]
         x, y = F32(C[0]) - F32(C[2]) / d[2] * d[0], F32(C[1]) - F32(C[2]) / d[2] * d[1]
-        gx, gy = np.moveaxis(look(crumple, (x / pw + .5) * 250 + 5, (y / ph + .5) * 250 + 5), -1, 0)
-        worn = np.zeros_like(x)
+        gx, gy, worn = (np.zeros_like(x) for _ in range(3))
         for ax, at, skew, tilt, reach, f in folds:
             p, q = (x, y) if ax == 0 else (y, x)
             u = p - F32(at) - F32(skew) * q - F32(.025) * np.sin(q * 1.7 + F32(f)) - F32(.012) * np.sin(q * 6.1 + F32(f))
@@ -1752,10 +1746,6 @@ def sketch(image, rng):
             g = t * np.tanh(u / F32(.05)) * np.exp(-far) * (1 - F32(.6) * far)
             gx, gy = (gx + g, gy) if ax == 0 else (gx, gy + g)
             worn += np.sign(t) * np.exp(-(u / F32(.035)) ** 2)
-        for px, py, turn_, long, t in dents:
-            u, v = (x - px) * math.cos(turn_) + (y - py) * math.sin(turn_), (y - py) * math.cos(turn_) - (x - px) * math.sin(turn_)
-            g = F32(t) * np.tanh(u / F32(.06)) * np.exp(-np.abs(u) / F32(.7) - (v / F32(long)) ** 4)
-            gx, gy = gx + g * F32(math.cos(turn_)), gy + g * F32(math.sin(turn_))
         # light: a lamp or a window to one side, and what the room gives back
         near = 1 + F32(.36) * np.tanh((x * lx + y * ly) / 13)
         mx, my = (x - side * sx) * math.cos(lean) + (y - sy) * math.sin(lean), (y - sy) * math.cos(lean) - (x - side * sx) * math.sin(lean)
@@ -2219,8 +2209,6 @@ def sight(light, rng, kind, room, gain):
     else:
         glass = np.array([.86, .90, .84], F32)
         extra = haze * .6
-    dust = blur((rng.random((h, w), F32) > .9994).astype(F32), 1.6)[..., None]
-    extra = extra + dust * room * .10
     up = lambda a: scaled(a, W, H)
     inner = inner * glass
     if not dot:                                                               # only where the eye relief is right does it show anything
@@ -2244,7 +2232,6 @@ def sight(light, rng, kind, room, gain):
             e = np.hypot(u, v)
             mark = np.maximum(line(e - 24, 1.2), np.maximum(line(e, 2.0), np.maximum(line(u, .9) * line(np.abs(v) - 27, 4), line(v, .9) * line(np.abs(u) - 27, 4))))
         ink = np.array([[.10, 1., .22], [1., .07, .04]][int(rng.random() < .4 or inner[int(cy) - h // 8:int(cy) + h // 8, int(cx) - w // 8:int(cx) + w // 8].mean() * gain > .25)], F32) / gain
-        mark = mark * (1 - .25 * smooth(np.abs(noise(rng, H, W, max(2, L // 900))), .6, 2))
         glow = scaled(blur(scaled(mark[..., None], w, h, Image.BOX), 2.2) * .9 + blur(scaled(mark[..., None], w, h, Image.BOX), 9) * .5, W, H)
         inner = inner * (1 - .97 * np.clip(mark[..., None] + .5 * glow, 0, 1)) + ink * (1.5 * mark[..., None] + glow)
     # the glass is as wide as the tube
@@ -2878,9 +2865,6 @@ def finish(photo, sc):
         photo, sc.edge = caption(photo, rng, sc.edge)
     if sc.s.get("app"):
         photo = camera_app(photo, rng)
-    for i in range(sc.s.get("copies", 0)):                                    # each hand it passes through shrinks it and saves it again
-        shrink = rng.uniform(.66, .78)
-        photo = Image.open(io.BytesIO(jpeg(photo.resize([max(1, int(v * shrink)) for v in photo.size], Image.BILINEAR), int(rng.integers(48, 58)) - 12 * i)))
     return photo
 
 
@@ -3413,9 +3397,7 @@ def say(words):
 
 def store(photo, sc, path, moving):
     """Save the photo, with its clip if there is to be one. Returns the path of the photo."""
-    if moving and sc.s.get("copies"):
-        say("转三手没有实况，第一手就转没了")
-    elif moving and not encoders():
+    if moving and not encoders():
         say("拍实况要用 ffmpeg，先装一个。这张只存照片")
     elif moving:
         say("实况还要冲洗一会儿")
